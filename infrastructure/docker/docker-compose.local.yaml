@@ -1,22 +1,22 @@
-version: '3.8'
+name: careshift-local
 
 services:
   db_local:
     image: postgres
     restart: always
     environment:
-      POSTGRES_DB: healthcare_db
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: user
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     ports:
       - "15000:5432"
     volumes:
       - db_data_local:/var/lib/postgresql/data
     networks:
-      - network_healthcare_db_local
+      - network_careshift_db_local
 
 networks:
-  network_healthcare_db_local:
+  network_careshift_db_local:
     driver: bridge
 
 volumes:
