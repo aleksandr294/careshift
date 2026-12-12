@@ -1,17 +1,22 @@
-version: '3.8'
+name: careshift
+
+x-app-env: &app-env
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  POSTGRES_URL: postgresql://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+  RABBITMQ_URL: amqp://${RABBITMQ_USER:?}:${RABBITMQ_PASSWORD:?}@rabbitmq:5672
 
 services:
   db:
     image: postgres
     restart: always
     environment:
-      POSTGRES_DB: healthcare_db
-      POSTGRES_USER: user
-      POSTGRES_PASSWORD: user
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
     volumes:
       - db_data:/var/lib/postgresql/data
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
   rabbitmq:
     image: rabbitmq:3-management
@@ -19,19 +24,17 @@ services:
     ports:
       - "15673:15672"
     environment:
-      RABBITMQ_DEFAULT_USER: user
-      RABBITMQ_DEFAULT_PASS: password
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:?}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?}
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
-  healthcare_app:
+  careshift_app:
     build:
-      context: ../../healthcare_app
+      context: ../../careshift_app
       dockerfile: docker/Dockerfile.api
-      args:
-        - SECRET_KEY=kIZYwkJQUnZG4YufGkIOSRZ83J5lbQO+ahfuq38xlqs=
-        - POSTGRES_URL=postgresql://user:user@db:5432/healthcare_db
-        - RABBITMQ_URL=amqp://user:password@rabbitmq:5672
+    environment:
+      <<: *app-env
     restart: always
     expose:
       - "8000"
@@ -39,54 +42,50 @@ services:
       - db
       - rabbitmq
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
   celery_beat:
     build:
-      context: ../../healthcare_app/
+      context: ../../careshift_app/
       dockerfile: docker/Dockerfile.celery_beat
-      args:
-        - SECRET_KEY=test_key
-        - POSTGRES_URL=postgresql://user:user@db:5432/healthcare_db
-        - RABBITMQ_URL=amqp://user:password@rabbitmq:5672
+    environment:
+      <<: *app-env
     restart: always
     depends_on:
-      - healthcare_app
+      - careshift_app
       - db
       - rabbitmq
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
   celery_worker:
     build:
-      context: ../../healthcare_app/
+      context: ../../careshift_app/
       dockerfile: docker/Dockerfile.celery_worker
-      args:
-        - SECRET_KEY=test_key
-        - POSTGRES_URL=postgresql://user:user@db:5432/healthcare_db
-        - RABBITMQ_URL=amqp://user:password@rabbitmq:5672
+    environment:
+      <<: *app-env
     restart: always
     depends_on:
-      - healthcare_app
+      - careshift_app
       - db
       - rabbitmq
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
-  healthcare_analytics:
+  careshift_analytics:
     build:
-      context: ../../healthcare_analytics/
-      args:
-        - SECRET_KEY=kIZYwkJQUnZG4YufGkIOSRZ83J5lbQO+ahfuq38xlqs=
-        - POSTGRES_URL=postgresql+asyncpg://user:user@db:5432/healthcare_db
+      context: ../../careshift_analytics/
+    environment:
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+      POSTGRES_URL: postgresql+asyncpg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
     restart: always
     expose:
       - "10000"
     depends_on:
-      - healthcare_app
+      - careshift_app
       - db
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
   nginx:
     image: nginx:1.25
@@ -95,13 +94,13 @@ services:
     volumes:
       - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - healthcare_app
-      - healthcare_analytics
+      - careshift_app
+      - careshift_analytics
     networks:
-      - network_healthcare_system
+      - network_careshift_system
 
 networks:
-  network_healthcare_system:
+  network_careshift_system:
     driver: bridge
 
 volumes:
