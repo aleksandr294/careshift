@@ -5,7 +5,7 @@ from itertools import count
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
+from django.test import SimpleTestCase
 from rest_framework.exceptions import ValidationError
 from rest_framework.relations import PrimaryKeyRelatedField
 
@@ -88,186 +88,172 @@ def fake_duty_queryset(self):
     return SimpleNamespace(get=lambda pk: SimpleNamespace(id=int(pk)))
 
 
-@pytest.fixture
-def store():
-    return FakeResultStore()
+class DutyResultTestCase(SimpleTestCase):
+    """Duties resolve by primary key, results live in ``self.store``, the visit lock returns ``self.locked_visit``."""
+
+    def setUp(self):
+        self.store = FakeResultStore()
+        self.locked_visit = None
+        patchers = [
+            mock.patch.object(PrimaryKeyRelatedField, "get_queryset", fake_duty_queryset),
+            mock.patch.object(visit_serializers.transaction, "atomic", return_value=nullcontext()),
+            mock.patch.object(visit_serializers.DutyResult, "objects", self.store),
+        ]
+        for patcher in patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        visit_patcher = mock.patch.object(visit_serializers.Visit, "objects")
+        self.visit_objects = visit_patcher.start()
+        self.addCleanup(visit_patcher.stop)
+        self.visit_objects.select_for_update.return_value.get.side_effect = lambda pk: self.locked_visit
+
+    def make_visit(self, duty_ids=(DUTY_A, DUTY_B), status=S.SCHEDULED):
+        return make_visit(self.store, duty_ids=duty_ids, status=status)
+
+    def submit(self, visit, results):
+        serializer = EnterDutyResultSerializer(data=results, many=True, context={"extra_data": {"visit": visit}})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return serializer
+
+    def submit_for(self, visit, results):
+        self.locked_visit = visit
+        return self.submit(visit, results)
 
 
-@pytest.fixture
-def no_db(store):
-    """Duties resolve by primary key, results live in ``store``, the visit lock returns the visit in context."""
+class ResultStatusValueTests(DutyResultTestCase):
+    def test_unknown_status_is_rejected_and_nothing_stored(self):
+        for value in ("finished", "", "DONE", "not done", None, 1):
+            with self.subTest(value=value):
+                visit = self.make_visit()
+                with self.assertRaises(ValidationError) as exc:
+                    self.submit_for(visit, [{"duty_id": DUTY_A, "status": value}])
+                self.assertIn("status", str(exc.exception.detail))
+                self.assertEqual(self.store.rows, [])
+                self.assertEqual(visit.status, S.SCHEDULED)
 
-    locked = SimpleNamespace(visit=None)
-
-    with (
-        mock.patch.object(PrimaryKeyRelatedField, "get_queryset", fake_duty_queryset),
-        mock.patch.object(visit_serializers.transaction, "atomic", return_value=nullcontext()),
-        mock.patch.object(visit_serializers.DutyResult, "objects", store),
-        mock.patch.object(visit_serializers.Visit, "objects") as visit_objects,
-    ):
-        visit_objects.select_for_update.return_value.get.side_effect = lambda pk: locked.visit
-        yield locked
-
-
-def submit(visit, results):
-    serializer = EnterDutyResultSerializer(data=results, many=True, context={"extra_data": {"visit": visit}})
-    serializer.is_valid(raise_exception=True)
-    serializer.save()
-    return serializer
-
-
-def submit_for(no_db, visit, results):
-    no_db.visit = visit
-    return submit(visit, results)
-
-
-# --- result status values -------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("value", ["finished", "", "DONE", "not done", None, 1])
-def test_unknown_status_is_rejected_and_nothing_stored(no_db, store, value):
-    visit = make_visit(store)
-    with pytest.raises(ValidationError) as exc:
-        submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": value}])
-    assert "status" in str(exc.value.detail)
-    assert store.rows == []
-    assert visit.status == S.SCHEDULED
-
-
-def test_known_status_values_are_accepted(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
-    assert {(row.duty_id, row.status) for row in store.rows} == {(DUTY_A, R.DONE), (DUTY_B, R.NOT_DONE)}
-
-
-def test_status_field_is_a_choice_of_the_enum():
-    field = EnterDutyResultSerializer().fields["status"]
-    assert set(field.choices) == set(R.values)
-
-
-# --- invalid duties ---------------------------------------------------------------------------------------------
-
-
-def test_duty_not_in_visit_is_rejected(no_db, store):
-    with pytest.raises(ValidationError) as exc:
-        submit_for(no_db, make_visit(store), [{"duty_id": OTHER_DUTY, "status": "done"}])
-    assert str(OTHER_DUTY) in str(exc.value.detail)
-    assert store.rows == []
-
-
-def test_duplicate_duty_in_request_is_rejected(no_db, store):
-    with pytest.raises(ValidationError) as exc:
-        submit_for(
-            no_db, make_visit(store), [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_A, "status": "not_done"}]
+    def test_known_status_values_are_accepted(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
+        self.assertEqual(
+            {(row.duty_id, row.status) for row in self.store.rows}, {(DUTY_A, R.DONE), (DUTY_B, R.NOT_DONE)}
         )
-    assert constants.DUPLICATE_DUTIES in str(exc.value.detail)
-    assert store.rows == []
+
+    def test_status_field_is_a_choice_of_the_enum(self):
+        field = EnterDutyResultSerializer().fields["status"]
+        self.assertEqual(set(field.choices), set(R.values))
 
 
-# --- repeated submission ----------------------------------------------------------------------------------------
+class InvalidDutyTests(DutyResultTestCase):
+    def test_duty_not_in_visit_is_rejected(self):
+        with self.assertRaises(ValidationError) as exc:
+            self.submit_for(self.make_visit(), [{"duty_id": OTHER_DUTY, "status": "done"}])
+        self.assertIn(str(OTHER_DUTY), str(exc.exception.detail))
+        self.assertEqual(self.store.rows, [])
+
+    def test_duplicate_duty_in_request_is_rejected(self):
+        with self.assertRaises(ValidationError) as exc:
+            self.submit_for(
+                self.make_visit(),
+                [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_A, "status": "not_done"}],
+            )
+        self.assertIn(constants.DUPLICATE_DUTIES, str(exc.exception.detail))
+        self.assertEqual(self.store.rows, [])
 
 
-def test_repeated_submission_updates_the_result(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "not_done"}])
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
+class RepeatedSubmissionTests(DutyResultTestCase):
+    def test_repeated_submission_updates_the_result(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "not_done"}])
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
 
-    assert len(store.rows) == 1
-    assert store.rows[0].status == R.DONE
+        self.assertEqual(len(self.store.rows), 1)
+        self.assertEqual(self.store.rows[0].status, R.DONE)
 
+    def test_repeated_submission_returns_the_updated_result(self):
+        visit = self.make_visit()
+        first = self.submit_for(visit, [{"duty_id": DUTY_A, "status": "not_done"}]).instance
+        second = self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}]).instance
+        self.assertIs(second[0], first[0])
 
-def test_repeated_submission_returns_the_updated_result(no_db, store):
-    visit = make_visit(store)
-    first = submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "not_done"}]).instance
-    second = submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}]).instance
-    assert second[0] is first[0]
+    def test_results_of_other_duties_are_kept(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
+        self.submit_for(visit, [{"duty_id": DUTY_B, "status": "not_done"}])
 
+        self.assertEqual(
+            {(row.duty_id, row.status) for row in self.store.rows}, {(DUTY_A, R.DONE), (DUTY_B, R.NOT_DONE)}
+        )
 
-def test_results_of_other_duties_are_kept(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
-    submit_for(no_db, visit, [{"duty_id": DUTY_B, "status": "not_done"}])
+    def test_archived_results_are_not_updated(self):
+        visit = self.make_visit()
+        archived = self.store.create(visit=visit, duty=SimpleNamespace(id=DUTY_A), status=R.NOT_DONE)
+        archived.archived_stamp = "2026-01-01"
 
-    assert {(row.duty_id, row.status) for row in store.rows} == {(DUTY_A, R.DONE), (DUTY_B, R.NOT_DONE)}
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
 
+        self.assertEqual(archived.status, R.NOT_DONE)
+        self.assertEqual(len(self.store.rows), 2)
 
-def test_archived_results_are_not_updated(no_db, store):
-    visit = make_visit(store)
-    archived = store.create(visit=visit, duty=SimpleNamespace(id=DUTY_A), status=R.NOT_DONE)
-    archived.archived_stamp = "2026-01-01"
+    def test_legacy_duplicates_are_all_updated(self):
+        visit = self.make_visit(duty_ids=(DUTY_A,))
+        for _ in range(2):
+            self.store.create(visit=visit, duty=SimpleNamespace(id=DUTY_A), status=R.NOT_DONE)
 
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
 
-    assert archived.status == R.NOT_DONE
-    assert len(store.rows) == 2
-
-
-def test_legacy_duplicates_are_all_updated(no_db, store):
-    visit = make_visit(store, duty_ids=(DUTY_A,))
-    for _ in range(2):
-        store.create(visit=visit, duty=SimpleNamespace(id=DUTY_A), status=R.NOT_DONE)
-
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
-
-    assert [row.status for row in store.rows] == [R.DONE, R.DONE]
-    assert visit.status == S.COMPLETED
-
-
-# --- visit status after results ---------------------------------------------------------------------------------
+        self.assertEqual([row.status for row in self.store.rows], [R.DONE, R.DONE])
+        self.assertEqual(visit.status, S.COMPLETED)
 
 
-def test_partial_results_keep_visit_in_progress(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
-    assert visit.status == S.IN_PROGRESS
-    visit.save.assert_called_with(update_fields=["status", "updated_at"])
+class VisitStatusAfterResultsTests(DutyResultTestCase):
+    def test_partial_results_keep_visit_in_progress(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
+        self.assertEqual(visit.status, S.IN_PROGRESS)
+        visit.save.assert_called_with(update_fields=["status", "updated_at"])
 
+    def test_not_done_duty_keeps_visit_in_progress(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
+        self.assertEqual(visit.status, S.IN_PROGRESS)
 
-def test_not_done_duty_keeps_visit_in_progress(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
-    assert visit.status == S.IN_PROGRESS
+    def test_all_duties_done_completes_visit(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "done"}])
+        self.assertEqual(visit.status, S.COMPLETED)
 
+    def test_later_submission_completes_visit(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
+        self.assertEqual(visit.status, S.IN_PROGRESS)
 
-def test_all_duties_done_completes_visit(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "done"}])
-    assert visit.status == S.COMPLETED
+        self.submit_for(visit, [{"duty_id": DUTY_B, "status": "done"}])
+        self.assertEqual(visit.status, S.COMPLETED)
 
+    def test_done_changed_to_not_done_keeps_in_progress(self):
+        visit = self.make_visit()
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
+        self.submit_for(visit, [{"duty_id": DUTY_A, "status": "not_done"}, {"duty_id": DUTY_B, "status": "done"}])
+        self.assertEqual(visit.status, S.IN_PROGRESS)
 
-def test_later_submission_completes_visit(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}, {"duty_id": DUTY_B, "status": "not_done"}])
-    assert visit.status == S.IN_PROGRESS
+    def test_results_rejected_for_closed_visit(self):
+        for status in (S.COMPLETED, S.CANCELED, S.MISSED):
+            with self.subTest(status=status):
+                visit = self.make_visit(status=status)
+                with self.assertRaises(ValidationError) as exc:
+                    self.submit_for(visit, [{"duty_id": DUTY_A, "status": "done"}])
+                self.assertIn(constants.RESULTS_CLOSED.format(status), str(exc.exception.detail))
+                self.assertEqual(self.store.rows, [])
+                self.assertEqual(visit.status, status)
+                visit.save.assert_not_called()
 
-    submit_for(no_db, visit, [{"duty_id": DUTY_B, "status": "done"}])
-    assert visit.status == S.COMPLETED
+    def test_save_uses_the_locked_visit_row(self):
+        """A visit that turned ``missed`` after ``get_object`` is rejected, because the status is read under lock."""
+        stale = self.make_visit(status=S.SCHEDULED)
+        self.locked_visit = self.make_visit(status=S.MISSED)
 
-
-def test_done_changed_to_not_done_keeps_in_progress(no_db, store):
-    visit = make_visit(store)
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
-    submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "not_done"}, {"duty_id": DUTY_B, "status": "done"}])
-    assert visit.status == S.IN_PROGRESS
-
-
-@pytest.mark.parametrize("status", [S.COMPLETED, S.CANCELED, S.MISSED])
-def test_results_rejected_for_closed_visit(no_db, store, status):
-    visit = make_visit(store, status=status)
-    with pytest.raises(ValidationError) as exc:
-        submit_for(no_db, visit, [{"duty_id": DUTY_A, "status": "done"}])
-    assert constants.RESULTS_CLOSED.format(status) in str(exc.value.detail)
-    assert store.rows == []
-    assert visit.status == status
-    visit.save.assert_not_called()
-
-
-def test_save_uses_the_locked_visit_row(no_db, store):
-    """A visit that turned ``missed`` after ``get_object`` is rejected, because the status is read under lock."""
-    stale = make_visit(store, status=S.SCHEDULED)
-    no_db.visit = make_visit(store, status=S.MISSED)
-
-    with pytest.raises(ValidationError):
-        submit(stale, [{"duty_id": DUTY_A, "status": "done"}])
-    assert store.rows == []
-    visit_serializers.Visit.objects.select_for_update.return_value.get.assert_called_with(pk=stale.pk)
+        with self.assertRaises(ValidationError):
+            self.submit(stale, [{"duty_id": DUTY_A, "status": "done"}])
+        self.assertEqual(self.store.rows, [])
+        self.visit_objects.select_for_update.return_value.get.assert_called_with(pk=stale.pk)

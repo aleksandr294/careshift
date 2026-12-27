@@ -5,7 +5,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
+from django.test import SimpleTestCase
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
@@ -37,55 +37,31 @@ def post_cancel(visit):
     return response
 
 
-@pytest.mark.parametrize("status", [S.SCHEDULED, S.IN_PROGRESS])
-def test_cancel_open_visit(status):
-    visit = make_visit(status)
+class CancelVisitTests(SimpleTestCase):
+    # Role checks for ``cancel`` (caregiver only, 403 otherwise) are in test_visit_views.py.
 
-    response = post_cancel(visit)
+    def test_cancel_open_visit(self):
+        for status in (S.SCHEDULED, S.IN_PROGRESS):
+            with self.subTest(status=status):
+                visit = make_visit(status)
 
-    assert response.status_code == 200
-    assert response.data == {"id": visit.id, "status": S.CANCELED}
-    assert visit.status == S.CANCELED
-    visit.save.assert_called_once_with(update_fields=["status", "updated_at"])
+                response = post_cancel(visit)
 
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.data, {"id": visit.id, "status": S.CANCELED})
+                self.assertEqual(visit.status, S.CANCELED)
+                visit.save.assert_called_once_with(update_fields=["status", "updated_at"])
 
-@pytest.mark.parametrize("status", [S.COMPLETED, S.CANCELED, S.MISSED])
-def test_cancel_final_visit_is_refused(status):
-    visit = make_visit(status)
+    def test_cancel_final_visit_is_refused(self):
+        for status in (S.COMPLETED, S.CANCELED, S.MISSED):
+            with self.subTest(status=status):
+                visit = make_visit(status)
 
-    response = post_cancel(visit)
+                response = post_cancel(visit)
 
-    assert response.status_code == 400
-    assert visit.status == status
-    visit.save.assert_not_called()
-
-
-# Role checks for ``cancel`` (caregiver only, 403 otherwise) are in test_visit_views.py.
-
-
-# --- periodic missed check --------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def visit_objects():
-    with mock.patch.object(tasks.Visit, "objects") as objects:
-        yield objects
-
-
-def test_check_visits_filters_by_end_time_of_scheduled_visits(visit_objects):
-    now = timezone.now()
-    with mock.patch.object(tasks.timezone, "now", return_value=now):
-        tasks.check_visits()
-
-    visit_objects.filter.assert_called_once_with(status=S.SCHEDULED, end_date_time__lt=now)
-    visit_objects.filter.return_value.update.assert_called_once_with(status=S.MISSED)
-
-
-def test_check_visits_does_not_use_start_time(visit_objects):
-    tasks.check_visits()
-
-    _, kwargs = visit_objects.filter.call_args
-    assert not any(key.startswith("start_date_time") for key in kwargs)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(visit.status, status)
+                visit.save.assert_not_called()
 
 
 def apply_check(visits, now):
@@ -112,22 +88,44 @@ def apply_check(visits, now):
         tasks.check_visits()
 
 
-@pytest.mark.parametrize(
-    "status,start_offset,end_offset,expected",
-    [
-        (S.SCHEDULED, timedelta(minutes=-10), timedelta(minutes=20), S.SCHEDULED),
-        (S.SCHEDULED, timedelta(hours=-2), timedelta(minutes=-1), S.MISSED),
-        (S.SCHEDULED, timedelta(hours=1), timedelta(hours=2), S.SCHEDULED),
-        (S.IN_PROGRESS, timedelta(hours=-2), timedelta(hours=-1), S.IN_PROGRESS),
-        (S.COMPLETED, timedelta(hours=-2), timedelta(hours=-1), S.COMPLETED),
-        (S.CANCELED, timedelta(hours=-2), timedelta(hours=-1), S.CANCELED),
-    ],
-    ids=["started_not_ended", "ended", "future", "in_progress", "completed", "canceled"],
-)
-def test_check_visits_outcome(status, start_offset, end_offset, expected):
-    now = timezone.now()
-    visit = SimpleNamespace(status=status, start_date_time=now + start_offset, end_date_time=now + end_offset)
+class CheckVisitsTaskTests(SimpleTestCase):
+    def setUp(self):
+        patcher = mock.patch.object(tasks.Visit, "objects")
+        self.visit_objects = patcher.start()
+        self.addCleanup(patcher.stop)
 
-    apply_check([visit], now)
+    def test_check_visits_filters_by_end_time_of_scheduled_visits(self):
+        now = timezone.now()
+        with mock.patch.object(tasks.timezone, "now", return_value=now):
+            tasks.check_visits()
 
-    assert visit.status == expected
+        self.visit_objects.filter.assert_called_once_with(status=S.SCHEDULED, end_date_time__lt=now)
+        self.visit_objects.filter.return_value.update.assert_called_once_with(status=S.MISSED)
+
+    def test_check_visits_does_not_use_start_time(self):
+        tasks.check_visits()
+
+        _, kwargs = self.visit_objects.filter.call_args
+        self.assertFalse(any(key.startswith("start_date_time") for key in kwargs))
+
+
+class CheckVisitsOutcomeTests(SimpleTestCase):
+    def test_check_visits_outcome(self):
+        cases = [
+            ("started_not_ended", S.SCHEDULED, timedelta(minutes=-10), timedelta(minutes=20), S.SCHEDULED),
+            ("ended", S.SCHEDULED, timedelta(hours=-2), timedelta(minutes=-1), S.MISSED),
+            ("future", S.SCHEDULED, timedelta(hours=1), timedelta(hours=2), S.SCHEDULED),
+            ("in_progress", S.IN_PROGRESS, timedelta(hours=-2), timedelta(hours=-1), S.IN_PROGRESS),
+            ("completed", S.COMPLETED, timedelta(hours=-2), timedelta(hours=-1), S.COMPLETED),
+            ("canceled", S.CANCELED, timedelta(hours=-2), timedelta(hours=-1), S.CANCELED),
+        ]
+        for case, status, start_offset, end_offset, expected in cases:
+            with self.subTest(case):
+                now = timezone.now()
+                visit = SimpleNamespace(
+                    status=status, start_date_time=now + start_offset, end_date_time=now + end_offset
+                )
+
+                apply_check([visit], now)
+
+                self.assertEqual(visit.status, expected)
