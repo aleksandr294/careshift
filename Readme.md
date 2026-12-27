@@ -160,7 +160,3 @@ cd careshift_analytics && poetry install && poetry run pytest && poetry run ruff
 ```
 
 Tests need neither a database nor a broker. Linters are also run by `pre-commit run --all-files`.
-
-## Author
-
-[aleksandr294](https://github.com/aleksandr294) on GitHub.
