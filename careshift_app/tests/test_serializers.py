@@ -5,6 +5,8 @@ import pytest
 from rest_framework.exceptions import ValidationError
 
 from duty.serializers import DutySerializer
+from user.enums import UserRoleChoices
+from user.models import User
 from user.serializers import UserSerializer
 from visit import constants
 from visit.serializers import CreateUpdateVisitSerializer
@@ -30,9 +32,28 @@ def test_visit_accepts_allowed_duties_count():
     assert CreateUpdateVisitSerializer().validate_duties(duties) == duties
 
 
-def test_visit_rejects_staff_as_patient():
-    with pytest.raises(ValidationError):
-        CreateUpdateVisitSerializer().validate_patient(SimpleNamespace(is_staff=True))
+@pytest.mark.parametrize(
+    "user",
+    [
+        User(role=UserRoleChoices.CAREGIVER, is_staff=True),
+        User(role=UserRoleChoices.CAREGIVER, is_staff=False),
+        User(role=UserRoleChoices.ADMIN, is_staff=True, is_superuser=True),
+        User(role=UserRoleChoices.ADMIN, is_staff=False),
+        User(role="nurse"),
+        User(role=""),
+    ],
+    ids=["staff_caregiver", "caregiver", "admin", "non_staff_admin", "unknown", "empty"],
+)
+def test_visit_rejects_non_patient_role_as_patient(user):
+    with pytest.raises(ValidationError) as exc:
+        CreateUpdateVisitSerializer().validate_patient(user)
+    assert constants.ERROR_PATIENT in str(exc.value)
+
+
+@pytest.mark.parametrize("is_staff", [False, True])
+def test_visit_accepts_patient_role_as_patient(is_staff):
+    patient = User(role=UserRoleChoices.PATIENT, is_staff=is_staff)
+    assert CreateUpdateVisitSerializer().validate_patient(patient) is patient
 
 
 def test_visit_validate_computes_end_time():

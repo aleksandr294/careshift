@@ -31,6 +31,18 @@ Requirements: Python 3.12, Poetry, Docker (for PostgreSQL).
 Admin: http://127.0.0.1:8000/admin, Swagger: http://127.0.0.1:8000/api/schema/swagger-ui/.
 Celery: `make run_celery_worker`, `make run_celery_beat`. Task results are visible in the admin (Task Results).
 
+## Visit API access
+
+Access to `/visits/` is decided by the user's `role` only; `is_staff` / `is_superuser` only control the Django admin.
+
+| Action | patient | caregiver | admin | unknown role / anonymous |
+|---|---|---|---|---|
+| list, retrieve, duty results | own visits (as patient) | own visits (as caregiver) | denied | denied |
+| create, update, partial update, delete, enter duty results | denied | yes | denied | denied |
+
+- The patient of a visit must be a user with the `patient` role.
+- Administrators have no visit API rights and manage data through the Django admin.
+
 ## Tests
 
 ```
