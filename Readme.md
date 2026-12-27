@@ -1,8 +1,31 @@
 # CareShift
 
-CareShift is a service for planning caregiver visits and tracking the duties performed during them.
-Caregivers schedule visits for patients, pick duties from a catalogue and record results; a background job
-checks scheduled visits; a separate analytics service reports caregiver progress.
+CareShift helps caregivers plan visits to patients and keep a record of the duties done on each visit.
+
+## Overview
+
+**Who uses it**
+
+- **Caregiver** - plans visits for patients, chooses duties from a catalogue and records which duties were done.
+- **Patient** - sees the visits planned for them and their duty results.
+- **Administrator** - manages users and data through the Django admin.
+
+**How it works**
+
+1. A user signs in and receives a JWT token.
+2. A caregiver creates a visit for a patient with a start time and a list of duties; the end time is calculated from the duty durations and the visit starts as "scheduled".
+3. A background job runs every minute and marks scheduled visits whose start time has passed as "missed".
+4. After the visit the caregiver records each duty as done or not done; when no duty is left not done, the visit becomes "completed".
+5. Patients and caregivers browse their visits and duty results through the API.
+6. A separate analytics service reads the shared database and reports caregiver progress.
+
+## Tech highlights
+
+- Django REST API with JWT authentication, role-based permissions and OpenAPI documentation.
+- Celery worker and beat with RabbitMQ for the periodic visit check.
+- Read-only FastAPI analytics service that validates the same JWT.
+- PostgreSQL storage, with nginx as a single entry point for both services.
+- Docker Compose setup and offline pytest tests for both services.
 
 ## Architecture
 
@@ -22,24 +45,90 @@ Details of each service: [careshift_app](careshift_app/Readme.md), [careshift_an
 
 Requirements: Docker with the compose plugin.
 
-```
-git clone git@github.com:aleksandr294/healthcare.git
-cd healthcare
-cp infrastructure/docker/.env.example infrastructure/docker/.env   # then edit the values
-docker build -f infrastructure/docker/Dockerfile.base -t careshift-base:latest .
-docker compose -f infrastructure/docker/docker-compose.yml up --build
-```
+1. Clone the repository.
 
-The repository on GitHub is still named `healthcare`; update the clone URL if it is renamed.
+   ```
+   git clone git@github.com:aleksandr294/careshift.git
+   cd careshift
+   ```
 
-Migrations run on start of the API container. To create demo users (optional):
+2. Create the environment file, then replace every `change-me` value in it.
 
-```
-export DEMO_ADMIN_PASSWORD=... DEMO_CAREGIVER_PASSWORD=... DEMO_PATIENT_PASSWORD=...
-docker compose -f infrastructure/docker/docker-compose.yml exec \
-  -e DEMO_ADMIN_PASSWORD -e DEMO_CAREGIVER_PASSWORD -e DEMO_PATIENT_PASSWORD \
-  careshift_app python manage.py seed_demo_data
-```
+   ```
+   cp infrastructure/docker/.env.example infrastructure/docker/.env
+   ```
+
+3. Build the base image shared by both services.
+
+   ```
+   docker build -f infrastructure/docker/Dockerfile.base -t careshift-base:latest .
+   ```
+
+4. Start all services. Migrations run when the API container starts.
+
+   ```
+   docker compose -f infrastructure/docker/docker-compose.yml up --build
+   ```
+
+5. Create the demo users (optional, needed for [Try it](#try-it)).
+
+   ```
+   export DEMO_ADMIN_PASSWORD=... DEMO_CAREGIVER_PASSWORD=... DEMO_PATIENT_PASSWORD=...
+   docker compose -f infrastructure/docker/docker-compose.yml exec \
+     -e DEMO_ADMIN_PASSWORD -e DEMO_CAREGIVER_PASSWORD -e DEMO_PATIENT_PASSWORD \
+     careshift_app python manage.py seed_demo_data
+   ```
+
+## Try it
+
+`seed_demo_data` creates three users: `admin@example.com`, `caregiver@example.com` and `patient@example.com`,
+with the passwords from the `DEMO_*_PASSWORD` variables. The duty catalogue (`Duty #1` ... `Duty #9`) is created by a migration.
+All requests go through nginx at `http://localhost`.
+
+1. Sign in as the caregiver. The response holds `access` and `refresh` tokens.
+
+   ```
+   curl -X POST http://localhost/login/ -H "Content-Type: application/json" \
+     -d '{"email": "caregiver@example.com", "password": "<DEMO_CAREGIVER_PASSWORD>"}'
+   export TOKEN=<access>
+   ```
+
+2. Look up the patient `id` and the duty `id`s.
+
+   ```
+   curl http://localhost/users/patients/ -H "Authorization: Bearer $TOKEN"
+   curl http://localhost/duties/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+3. Create a visit with a future start time. The caregiver is taken from the token.
+
+   ```
+   curl -X POST http://localhost/visits/ -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"patient": <patient_id>, "duties": [<duty_id>, <duty_id>], "start_date_time": "2030-01-01T10:00:00Z", "description": "Morning visit"}'
+   ```
+
+4. Find the visit `id` in the list of the caregiver's visits.
+
+   ```
+   curl http://localhost/visits/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+5. Record the duty results (`done` or `not_done`) and read them back.
+
+   ```
+   curl -X POST http://localhost/visits/<visit_id>/enter-duty-results/ -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '[{"duty_id": <duty_id>, "status": "done"}, {"duty_id": <duty_id>, "status": "not_done"}]'
+   curl http://localhost/visits/<visit_id>/duty-results/ -H "Authorization: Bearer $TOKEN"
+   ```
+
+6. View the caregiver progress from the analytics service. The response holds `visit_count` and `duty_count`.
+
+   ```
+   curl http://localhost/analytics/caregivers/progress -H "Authorization: Bearer $TOKEN"
+   ```
+
+Signed in as `patient@example.com`, the same `GET /visits/` and `GET /visits/<visit_id>/duty-results/` show the patient's side.
 
 ## Environment variables
 
