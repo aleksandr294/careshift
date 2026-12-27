@@ -19,7 +19,7 @@ class CreateUpdateVisitSerializer(serializers.ModelSerializer):
         fields = ("patient", "duties", "start_date_time", "description")
         model = Visit
 
-    def validate_start_datetime(self, value):
+    def validate_start_date_time(self, value):
         if value < timezone.now():
             raise serializers.ValidationError(constants.ERROR_START_DATETIME)
         return value
