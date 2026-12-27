@@ -2,14 +2,10 @@ from types import SimpleNamespace
 
 from django.test import SimpleTestCase
 
+from visit.constants import RESULTS_OPEN_STATUSES
 from visit.enums import VisitStatusChoices as S
-from visit.status import (
-    RESULTS_OPEN_STATUSES,
-    InvalidStatusTransition,
-    can_transition,
-    change_status,
-    status_after_results,
-)
+from visit.exceptions import InvalidStatusTransition
+from visit.utils import can_transition, change_status, status_after_results
 
 ALLOWED = {
     (S.SCHEDULED, S.IN_PROGRESS),

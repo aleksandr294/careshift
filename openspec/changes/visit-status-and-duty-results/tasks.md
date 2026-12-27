@@ -1,6 +1,6 @@
 ## 1. Status transitions
 
-- [x] 1.1 Add `careshift_app/visit/status.py` with the transition table, `can_transition`, `change_status`, `InvalidStatusTransition`, `RESULTS_OPEN_STATUSES` and `status_after_results`; cover every allowed and refused transition and the completion rule in `tests/test_visit_status.py` and verify with `.venv/bin/pytest`
+- [x] 1.1 Add `visit/constants.py`, `visit/exceptions.py` and `visit/utils.py` with the transition table, `can_transition`, `change_status`, `InvalidStatusTransition`, `RESULTS_OPEN_STATUSES` and `status_after_results`; cover every allowed and refused transition and the completion rule in `tests/test_visit_status.py` and verify with `.venv/bin/pytest`
 
 ## 2. Duty results
 

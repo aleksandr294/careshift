@@ -9,9 +9,9 @@ from duty.serializers import DutySerializer
 from user.enums import UserRoleChoices
 from user.serializers import UserSerializer
 from visit import constants
-from visit.constants import MAX_DUTIES
+from visit.constants import MAX_DUTIES, RESULTS_OPEN_STATUSES
 from visit.models import Visit
-from visit.status import RESULTS_OPEN_STATUSES, change_status, status_after_results
+from visit.utils import change_status, status_after_results
 
 
 class CreateUpdateVisitSerializer(serializers.ModelSerializer):

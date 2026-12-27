@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from user.enums import UserRoleChoices
 from user.permissions import IsCaregiver, IsPatient, has_role
 from visit.enums import VisitStatusChoices
+from visit.exceptions import InvalidStatusTransition
 from visit.filters import VisitFilterSet
 from visit.models import Visit
 from visit.serializers import (
@@ -18,7 +19,7 @@ from visit.serializers import (
     VisitSerializer,
     VisitStatusSerializer,
 )
-from visit.status import InvalidStatusTransition, can_transition
+from visit.utils import can_transition
 
 
 class VisitViewSet(viewsets.ModelViewSet):

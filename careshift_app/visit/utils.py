@@ -9,32 +9,9 @@ Allowed transitions::
 
 from collections.abc import Iterable
 
+from visit.constants import ALLOWED_TRANSITIONS
 from visit.enums import VisitStatusChoices
-
-ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    VisitStatusChoices.SCHEDULED: frozenset(
-        {
-            VisitStatusChoices.IN_PROGRESS,
-            VisitStatusChoices.COMPLETED,
-            VisitStatusChoices.CANCELED,
-            VisitStatusChoices.MISSED,
-        }
-    ),
-    VisitStatusChoices.IN_PROGRESS: frozenset({VisitStatusChoices.COMPLETED, VisitStatusChoices.CANCELED}),
-    VisitStatusChoices.COMPLETED: frozenset(),
-    VisitStatusChoices.CANCELED: frozenset(),
-    VisitStatusChoices.MISSED: frozenset(),
-}
-
-# Duty results can be recorded only while the visit is in one of these statuses.
-RESULTS_OPEN_STATUSES = frozenset({VisitStatusChoices.SCHEDULED, VisitStatusChoices.IN_PROGRESS})
-
-
-class InvalidStatusTransition(Exception):
-    def __init__(self, current: str, new: str) -> None:
-        self.current = current
-        self.new = new
-        super().__init__(f"Visit status cannot change from '{current}' to '{new}'.")
+from visit.exceptions import InvalidStatusTransition
 
 
 def can_transition(current: str, new: str) -> bool:

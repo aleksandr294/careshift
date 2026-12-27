@@ -45,7 +45,7 @@ Access to `/visits/` is decided by the user's `role` only; `is_staff` / `is_supe
 
 ## Visit status
 
-A visit is created as `scheduled`. Allowed transitions (defined in `visit/status.py`):
+A visit is created as `scheduled`. Allowed transitions (defined in `visit/constants.py` and `visit/utils.py`):
 
 | From | To | When |
 |---|---|---|
