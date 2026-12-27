@@ -38,10 +38,33 @@ Access to `/visits/` is decided by the user's `role` only; `is_staff` / `is_supe
 | Action | patient | caregiver | admin | unknown role / anonymous |
 |---|---|---|---|---|
 | list, retrieve, duty results | own visits (as patient) | own visits (as caregiver) | denied | denied |
-| create, update, partial update, delete, enter duty results | denied | yes | denied | denied |
+| create, update, partial update, delete, enter duty results, cancel | denied | yes | denied | denied |
 
 - The patient of a visit must be a user with the `patient` role.
 - Administrators have no visit API rights and manage data through the Django admin.
+
+## Visit status
+
+A visit is created as `scheduled`. Allowed transitions (defined in `visit/status.py`):
+
+| From | To | When |
+|---|---|---|
+| `scheduled` | `in_progress` | duty results are recorded and not every duty of the visit is `done` |
+| `scheduled`, `in_progress` | `completed` | after a submission every duty of the visit has a `done` result |
+| `scheduled`, `in_progress` | `canceled` | the caregiver calls `POST /visits/<id>/cancel/` |
+| `scheduled` | `missed` | the Celery job (every minute) finds the visit's end time in the past |
+
+`completed`, `canceled` and `missed` are final: cancelling such a visit or recording results for it returns 400.
+An `in_progress` visit is never marked missed.
+
+## Duty results
+
+`POST /visits/<id>/enter-duty-results/` takes a list of `{"duty_id": <id>, "status": "done" | "not_done"}`.
+
+- Any other `status` value returns 400.
+- Each duty must belong to the visit and may appear only once per request, otherwise 400.
+- A visit keeps one result per duty: sending a duty again updates its result; results of duties that are not sent stay as
+  they are.
 
 ## Tests
 

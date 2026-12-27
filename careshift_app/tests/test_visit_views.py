@@ -8,7 +8,7 @@ from user.enums import UserRoleChoices
 from user.models import User
 from visit.views import VisitViewSet
 
-CAREGIVER_ACTIONS = ("create", "update", "partial_update", "destroy", "enter_duty_results")
+CAREGIVER_ACTIONS = ("create", "update", "partial_update", "destroy", "enter_duty_results", "cancel")
 READ_ACTIONS = ("list", "retrieve", "duty_results")
 ALL_ACTIONS = CAREGIVER_ACTIONS + READ_ACTIONS
 
@@ -22,6 +22,7 @@ ACTION_ROUTES = {
     "destroy": ("delete", True, {"delete": "destroy"}),
     "enter_duty_results": ("post", True, {"post": "enter_duty_results"}),
     "duty_results": ("get", True, {"get": "duty_results"}),
+    "cancel": ("post", True, {"post": "cancel"}),
 }
 
 

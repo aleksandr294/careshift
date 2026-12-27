@@ -14,8 +14,8 @@ CareShift helps caregivers plan visits to patients and keep a record of the duti
 
 1. A user signs in and receives a JWT token.
 2. A caregiver creates a visit for a patient with a start time and a list of duties; the end time is calculated from the duty durations and the visit starts as "scheduled".
-3. A background job runs every minute and marks scheduled visits whose start time has passed as "missed".
-4. After the visit the caregiver records each duty as done or not done; when no duty is left not done, the visit becomes "completed".
+3. A background job runs every minute and marks scheduled visits whose end time has passed as "missed".
+4. The caregiver records each duty as done or not done (sending a duty again updates its result); the visit becomes "in_progress", and "completed" once every duty of the visit is done. A caregiver can also cancel a scheduled or in-progress visit.
 5. Patients and caregivers browse their visits and duty results through the API.
 6. A separate analytics service reads the shared database and reports caregiver progress.
 
@@ -113,7 +113,7 @@ All requests go through nginx at `http://localhost`.
    curl http://localhost/visits/ -H "Authorization: Bearer $TOKEN"
    ```
 
-5. Record the duty results (`done` or `not_done`) and read them back.
+5. Record the duty results (`done` or `not_done`) and read them back. Sending a duty again updates its result.
 
    ```
    curl -X POST http://localhost/visits/<visit_id>/enter-duty-results/ -H "Authorization: Bearer $TOKEN" \

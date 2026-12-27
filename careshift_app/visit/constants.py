@@ -7,3 +7,4 @@ ERROR_PATIENT = "The user must be a patient"
 
 DUTIES_NOT_FOUND = "Duties do not belong to visit: {}"
 DUPLICATE_DUTIES = "Duplicate duties in request"
+RESULTS_CLOSED = "Duty results cannot be recorded for a visit with status '{}'."
