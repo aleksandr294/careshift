@@ -2,7 +2,7 @@
 
 from unittest import mock
 
-import pytest
+from django.test import SimpleTestCase
 from rest_framework.test import APIClient
 
 from user.enums import UserRoleChoices
@@ -16,15 +16,6 @@ CAREGIVER = User(
 )
 
 
-@pytest.fixture(autouse=True)
-def fake_users():
-    with (
-        mock.patch.object(PatientApiView, "queryset", [PATIENT, OTHER_PATIENT]),
-        mock.patch.object(CaregiveApiView, "queryset", [CAREGIVER]),
-    ):
-        yield
-
-
 def client_for(user):
     client = APIClient()
     if user is not None:
@@ -32,25 +23,33 @@ def client_for(user):
     return client
 
 
-def test_patient_gets_403_on_patient_list():
-    response = client_for(PATIENT).get("/users/patients/")
-    assert response.status_code == 403
-    assert OTHER_PATIENT.email not in str(response.data)
+class UserDirectoryAccessTests(SimpleTestCase):
+    def setUp(self):
+        patches = [
+            mock.patch.object(PatientApiView, "queryset", [PATIENT, OTHER_PATIENT]),
+            mock.patch.object(CaregiveApiView, "queryset", [CAREGIVER]),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
 
+    def test_patient_gets_403_on_patient_list(self):
+        response = client_for(PATIENT).get("/users/patients/")
+        self.assertEqual(response.status_code, 403)
+        self.assertNotIn(OTHER_PATIENT.email, str(response.data))
 
-def test_caregiver_lists_patients():
-    response = client_for(CAREGIVER).get("/users/patients/")
-    assert response.status_code == 200
-    assert [item["email"] for item in response.data] == [PATIENT.email, OTHER_PATIENT.email]
+    def test_caregiver_lists_patients(self):
+        response = client_for(CAREGIVER).get("/users/patients/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([item["email"] for item in response.data], [PATIENT.email, OTHER_PATIENT.email])
 
+    def test_anonymous_gets_401_on_patient_list(self):
+        response = client_for(None).get("/users/patients/")
+        self.assertEqual(response.status_code, 401)
 
-def test_anonymous_gets_401_on_patient_list():
-    response = client_for(None).get("/users/patients/")
-    assert response.status_code == 401
-
-
-@pytest.mark.parametrize("user", [PATIENT, CAREGIVER], ids=["patient", "caregiver"])
-def test_caregiver_list_stays_available(user):
-    response = client_for(user).get("/users/caregivers/")
-    assert response.status_code == 200
-    assert [item["id"] for item in response.data] == [CAREGIVER.id]
+    def test_caregiver_list_stays_available(self):
+        for name, user in [("patient", PATIENT), ("caregiver", CAREGIVER)]:
+            with self.subTest(user=name):
+                response = client_for(user).get("/users/caregivers/")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual([item["id"] for item in response.data], [CAREGIVER.id])

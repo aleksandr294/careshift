@@ -32,6 +32,9 @@
   `duty_results`) are patched with a lightweight serializer returning ids, so the tests check which visits come
   back, not their representation. Alternative: a SQLite test database — rejected, models use PostgreSQL GIN
   trigram indexes and the suite is documented as database-free.
+- **Django test classes**: the new tests are `django.test.SimpleTestCase` classes (patches in `setUp`, cases via
+  `subTest`) rather than pytest fixtures and parametrize, following review. `SimpleTestCase` also blocks any
+  accidental database query. They run under both `pytest` and `manage.py test`.
 - **Foreign-visit writes**: the tests assert both the status code and that no write method on the fake/visit was
   called (e.g. `delete`/`save` mocks), so a 404 really means nothing changed.
 

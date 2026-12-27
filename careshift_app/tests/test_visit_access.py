@@ -6,8 +6,8 @@ The suite runs without a database: the view queryset is replaced by an in-memory
 
 from unittest import mock
 
-import pytest
 from django.db import transaction
+from django.test import SimpleTestCase
 from rest_framework import serializers
 from rest_framework.test import APIClient
 
@@ -75,23 +75,6 @@ CHANGE_REQUESTS = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def fake_visits():
-    queryset = FakeVisitQuerySet([OWN_VISIT, FOREIGN_VISIT])
-    with (
-        mock.patch.object(VisitViewSet, "queryset", queryset),
-        # django-filter only accepts real QuerySets; query-string filtering is not under test here.
-        mock.patch.object(VisitViewSet, "filter_backends", []),
-        mock.patch.object(VisitViewSet, "get_serializer_class", return_value=VisitIdSerializer),
-        mock.patch.object(Visit, "save") as save,
-        mock.patch.object(Visit, "delete") as delete,
-        # ``destroy`` runs in ``transaction.atomic``, which would open a database connection.
-        mock.patch.object(transaction.Atomic, "__enter__", return_value=None),
-        mock.patch.object(transaction.Atomic, "__exit__", return_value=False),
-    ):
-        yield save, delete
-
-
 def client_for(user):
     client = APIClient()
     client.force_authenticate(user=user)
@@ -102,70 +85,85 @@ def visit_ids(response):
     return [item["id"] for item in response.data]
 
 
-# Patient
+class VisitAccessTestCase(SimpleTestCase):
+    def setUp(self):
+        patches = [
+            mock.patch.object(VisitViewSet, "queryset", FakeVisitQuerySet([OWN_VISIT, FOREIGN_VISIT])),
+            # django-filter only accepts real QuerySets; query-string filtering is not under test here.
+            mock.patch.object(VisitViewSet, "filter_backends", []),
+            mock.patch.object(VisitViewSet, "get_serializer_class", return_value=VisitIdSerializer),
+            # ``destroy`` runs in ``transaction.atomic``, which would open a database connection.
+            mock.patch.object(transaction.Atomic, "__enter__", return_value=None),
+            mock.patch.object(transaction.Atomic, "__exit__", return_value=False),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        save_patch = mock.patch.object(Visit, "save")
+        delete_patch = mock.patch.object(Visit, "delete")
+        self.save = save_patch.start()
+        self.addCleanup(save_patch.stop)
+        self.delete = delete_patch.start()
+        self.addCleanup(delete_patch.stop)
+
+    def assert_nothing_changed(self):
+        self.save.assert_not_called()
+        self.delete.assert_not_called()
 
 
-def test_patient_lists_only_own_visits():
-    response = client_for(PATIENT).get("/visits/")
-    assert response.status_code == 200
-    assert visit_ids(response) == [OWN_VISIT.id]
+class PatientVisitAccessTests(VisitAccessTestCase):
+    def test_patient_lists_only_own_visits(self):
+        response = client_for(PATIENT).get("/visits/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(visit_ids(response), [OWN_VISIT.id])
+
+    def test_patient_retrieves_own_visit(self):
+        response = client_for(PATIENT).get(f"/visits/{OWN_VISIT.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], OWN_VISIT.id)
+
+    def test_patient_gets_404_for_foreign_visit(self):
+        for url in ["/visits/{id}/", "/visits/{id}/duty-results/"]:
+            with self.subTest(url=url):
+                response = client_for(PATIENT).get(url.format(id=FOREIGN_VISIT.id))
+                self.assertEqual(response.status_code, 404)
+
+    def test_patient_cannot_change_visits(self):
+        for visit_name, visit in [("own", OWN_VISIT), ("foreign", FOREIGN_VISIT)]:
+            for method, url in CHANGE_REQUESTS:
+                with self.subTest(visit=visit_name, method=method, url=url):
+                    response = getattr(client_for(PATIENT), method)(url.format(id=visit.id), {}, format="json")
+                    self.assertEqual(response.status_code, 403)
+                    self.assert_nothing_changed()
 
 
-def test_patient_retrieves_own_visit():
-    response = client_for(PATIENT).get(f"/visits/{OWN_VISIT.id}/")
-    assert response.status_code == 200
-    assert response.data["id"] == OWN_VISIT.id
+class CaregiverVisitAccessTests(VisitAccessTestCase):
+    def test_caregiver_lists_only_assigned_visits(self):
+        response = client_for(CAREGIVER).get("/visits/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(visit_ids(response), [OWN_VISIT.id])
 
+    def test_caregiver_retrieves_assigned_visit(self):
+        response = client_for(CAREGIVER).get(f"/visits/{OWN_VISIT.id}/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["id"], OWN_VISIT.id)
 
-@pytest.mark.parametrize("url", ["/visits/{id}/", "/visits/{id}/duty-results/"])
-def test_patient_gets_404_for_foreign_visit(url):
-    response = client_for(PATIENT).get(url.format(id=FOREIGN_VISIT.id))
-    assert response.status_code == 404
+    def test_caregiver_gets_404_reading_foreign_visit(self):
+        for url in ["/visits/{id}/", "/visits/{id}/duty-results/"]:
+            with self.subTest(url=url):
+                response = client_for(CAREGIVER).get(url.format(id=FOREIGN_VISIT.id))
+                self.assertEqual(response.status_code, 404)
 
+    def test_caregiver_gets_404_changing_foreign_visit(self):
+        for method, url in CHANGE_REQUESTS:
+            with self.subTest(method=method, url=url):
+                response = getattr(client_for(CAREGIVER), method)(url.format(id=FOREIGN_VISIT.id), {}, format="json")
+                self.assertEqual(response.status_code, 404)
+                self.assert_nothing_changed()
 
-@pytest.mark.parametrize("visit", [OWN_VISIT, FOREIGN_VISIT], ids=["own", "foreign"])
-@pytest.mark.parametrize("method,url", CHANGE_REQUESTS)
-def test_patient_cannot_change_visits(fake_visits, visit, method, url):
-    response = getattr(client_for(PATIENT), method)(url.format(id=visit.id), {}, format="json")
-    assert response.status_code == 403
-    save, delete = fake_visits
-    save.assert_not_called()
-    delete.assert_not_called()
-
-
-# Caregiver
-
-
-def test_caregiver_lists_only_assigned_visits():
-    response = client_for(CAREGIVER).get("/visits/")
-    assert response.status_code == 200
-    assert visit_ids(response) == [OWN_VISIT.id]
-
-
-def test_caregiver_retrieves_assigned_visit():
-    response = client_for(CAREGIVER).get(f"/visits/{OWN_VISIT.id}/")
-    assert response.status_code == 200
-    assert response.data["id"] == OWN_VISIT.id
-
-
-@pytest.mark.parametrize("url", ["/visits/{id}/", "/visits/{id}/duty-results/"])
-def test_caregiver_gets_404_reading_foreign_visit(url):
-    response = client_for(CAREGIVER).get(url.format(id=FOREIGN_VISIT.id))
-    assert response.status_code == 404
-
-
-@pytest.mark.parametrize("method,url", CHANGE_REQUESTS)
-def test_caregiver_gets_404_changing_foreign_visit(fake_visits, method, url):
-    response = getattr(client_for(CAREGIVER), method)(url.format(id=FOREIGN_VISIT.id), {}, format="json")
-    assert response.status_code == 404
-    save, delete = fake_visits
-    save.assert_not_called()
-    delete.assert_not_called()
-
-
-def test_caregiver_does_not_see_visits_of_own_patient_assigned_elsewhere():
-    visit = Visit(id=30, number="0030", patient=PATIENT, caregiver=OTHER_CAREGIVER)
-    with mock.patch.object(VisitViewSet, "queryset", FakeVisitQuerySet([OWN_VISIT, visit])):
-        client = client_for(CAREGIVER)
-        assert visit_ids(client.get("/visits/")) == [OWN_VISIT.id]
-        assert client.get(f"/visits/{visit.id}/").status_code == 404
+    def test_caregiver_does_not_see_visits_of_own_patient_assigned_elsewhere(self):
+        visit = Visit(id=30, number="0030", patient=PATIENT, caregiver=OTHER_CAREGIVER)
+        with mock.patch.object(VisitViewSet, "queryset", FakeVisitQuerySet([OWN_VISIT, visit])):
+            client = client_for(CAREGIVER)
+            self.assertEqual(visit_ids(client.get("/visits/")), [OWN_VISIT.id])
+            self.assertEqual(client.get(f"/visits/{visit.id}/").status_code, 404)
