@@ -4,10 +4,10 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.pagination import LimitOffsetPagination
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
-from user.permissions import IsPatient, IsStaff
+from user.enums import UserRoleChoices
+from user.permissions import IsCaregiver, IsPatient, has_role
 from visit.enums import VisitStatusChoices
 from visit.filters import VisitFilterSet
 from visit.models import Visit
@@ -27,15 +27,19 @@ class VisitViewSet(viewsets.ModelViewSet):
         "enter_duty_results": EnterDutyResultSerializer,
         "duty_results": DutyResults,
     }
+    # Access is decided by ``user.role`` only. Users with the ``admin`` role, an unknown role
+    # or no authentication get no visit API access: administrators work through the Django admin.
     PERMISSIONS = {
-        "list": [IsStaff | IsPatient],
-        "create": [IsStaff],
-        "update": [IsStaff],
-        "partial_update": [IsStaff],
-        "destroy": [IsStaff],
-        "enter_duty_results": [IsStaff],
-        "duty_results": [IsStaff | IsPatient],
+        "list": [IsCaregiver | IsPatient],
+        "retrieve": [IsCaregiver | IsPatient],
+        "create": [IsCaregiver],
+        "update": [IsCaregiver],
+        "partial_update": [IsCaregiver],
+        "destroy": [IsCaregiver],
+        "enter_duty_results": [IsCaregiver],
+        "duty_results": [IsCaregiver | IsPatient],
     }
+    DEFAULT_PERMISSIONS = [IsCaregiver | IsPatient]
     queryset = (
         Visit.objects.select_related("patient", "caregiver")
         .prefetch_related("duties")
@@ -48,7 +52,7 @@ class VisitViewSet(viewsets.ModelViewSet):
         return self.SERIALIZERS.get(self.action, VisitSerializer)
 
     def get_permissions(self):
-        return [permission() for permission in self.PERMISSIONS.get(self.action, [IsAuthenticated])]
+        return [permission() for permission in self.PERMISSIONS.get(self.action, self.DEFAULT_PERMISSIONS)]
 
     def get_serializer_context(self):
         context = super(VisitViewSet, self).get_serializer_context()
@@ -71,11 +75,15 @@ class VisitViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         queryset = super().get_queryset()
+        user = self.request.user
 
-        if not self.request.user.is_staff:
-            return queryset.filter(patient=self.request.user)
+        if has_role(user, UserRoleChoices.PATIENT):
+            return queryset.filter(patient=user)
 
-        return queryset.filter(caregiver=self.request.user)
+        if has_role(user, UserRoleChoices.CAREGIVER):
+            return queryset.filter(caregiver=user)
+
+        return queryset.none()
 
     @action(
         detail=True,

@@ -6,6 +6,7 @@ from rest_framework.relations import PrimaryKeyRelatedField
 from duty.enums import DutyResultStatusChoices
 from duty.models import Duty, DutyResult
 from duty.serializers import DutySerializer
+from user.enums import UserRoleChoices
 from user.serializers import UserSerializer
 from visit import constants
 from visit.constants import MAX_DUTIES
@@ -29,7 +30,7 @@ class CreateUpdateVisitSerializer(serializers.ModelSerializer):
         return value
 
     def validate_patient(self, value):
-        if value.is_staff:
+        if value.role != UserRoleChoices.PATIENT:
             raise serializers.ValidationError(constants.ERROR_PATIENT)
         return value
 
