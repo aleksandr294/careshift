@@ -3,12 +3,8 @@ from sqlalchemy.ext import asyncio as sa_asyncio
 
 from api import utils
 from components.core import database
-from components.duty import enums as duty_enums
 from components.user import enums as user_enums
 from components.user import models as user_models
-from components.visit import (
-    enums as visit_enums,
-)
 from components.visit import (
     repository as visit_repository,
 )
@@ -29,11 +25,6 @@ async def get_caregiver_progress(
     conn: sa_asyncio.AsyncSession = fastapi.Depends(database.get_session),
     visit_repo: visit_repository.VisitRepository = fastapi.Depends(visit_repository.VisitRepository.get),
 ) -> visit_schemas.CaregiverAnalytics:
-    analytics = await visit_repo.get_analytics_by_caregiver(
-        conn=conn,
-        caregiver=current_user,
-        status_visits=visit_enums.VisitStatusEnum.COMPLETED,
-        status_duties=duty_enums.DutyResultStatusEnum.DONE,
-    )
+    analytics = await visit_repo.get_analytics_by_caregiver(conn=conn, caregiver=current_user)
 
     return analytics
