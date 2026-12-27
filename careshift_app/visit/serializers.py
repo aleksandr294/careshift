@@ -9,9 +9,9 @@ from duty.serializers import DutySerializer
 from user.enums import UserRoleChoices
 from user.serializers import UserSerializer
 from visit import constants
-from visit.constants import MAX_DUTIES
-from visit.enums import VisitStatusChoices
+from visit.constants import MAX_DUTIES, RESULTS_OPEN_STATUSES
 from visit.models import Visit
+from visit.utils import change_status, status_after_results
 
 
 class CreateUpdateVisitSerializer(serializers.ModelSerializer):
@@ -88,6 +88,12 @@ class VisitSerializer(serializers.ModelSerializer):
         model = Visit
 
 
+class VisitStatusSerializer(serializers.ModelSerializer):
+    class Meta:
+        fields = ("id", "status")
+        model = Visit
+
+
 class EnterDutyResultListSerializer(serializers.ListSerializer):
 
     def validate(self, data):
@@ -106,25 +112,44 @@ class EnterDutyResultListSerializer(serializers.ListSerializer):
         return data
 
     def create(self, validated_data):
+        """Store one active result per duty: update the existing result, create one only if there is none."""
         visit = self.context["extra_data"]["visit"]
-        duty_results = [DutyResult(visit=visit, duty=item["duty_id"], status=item["status"]) for item in validated_data]
-        return DutyResult.objects.bulk_create(duty_results)
+        results = []
+
+        for item in validated_data:
+            duty, result_status = item["duty_id"], item["status"]
+            existing = DutyResult.objects.filter(visit=visit, duty=duty, archived_stamp__isnull=True)
+
+            if existing.update(status=result_status):
+                results.append(existing.order_by("id").first())
+            else:
+                results.append(DutyResult.objects.create(visit=visit, duty=duty, status=result_status))
+
+        return results
 
     def save(self, **kwargs):
         with transaction.atomic():
-            instances = super().save(**kwargs)
-            visit = self.context["extra_data"]["visit"]
+            visit = Visit.objects.select_for_update().get(pk=self.context["extra_data"]["visit"].pk)
+            if visit.status not in RESULTS_OPEN_STATUSES:
+                raise serializers.ValidationError(constants.RESULTS_CLOSED.format(visit.status))
+            self.context["extra_data"]["visit"] = visit
 
-            if not visit.duty_results.filter(status=DutyResultStatusChoices.NOT_DONE).exists():
-                visit.status = VisitStatusChoices.COMPLETED
-                visit.save()
+            instances = super().save(**kwargs)
+
+            done_duty_ids = visit.duty_results.filter(
+                archived_stamp__isnull=True, status=DutyResultStatusChoices.DONE
+            ).values_list("duty_id", flat=True)
+            duty_ids = visit.duties.values_list("id", flat=True)
+
+            change_status(visit, status_after_results(duty_ids, done_duty_ids))
+            visit.save(update_fields=["status", "updated_at"])
 
             return instances
 
 
 class EnterDutyResultSerializer(serializers.Serializer):
     duty_id = PrimaryKeyRelatedField(queryset=Duty.objects.all())
-    status = serializers.CharField()
+    status = serializers.ChoiceField(choices=DutyResultStatusChoices.choices)
 
     class Meta:
         list_serializer_class = EnterDutyResultListSerializer

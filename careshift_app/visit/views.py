@@ -9,6 +9,7 @@ from rest_framework.response import Response
 from user.enums import UserRoleChoices
 from user.permissions import IsCaregiver, IsPatient, has_role
 from visit.enums import VisitStatusChoices
+from visit.exceptions import InvalidStatusTransition
 from visit.filters import VisitFilterSet
 from visit.models import Visit
 from visit.serializers import (
@@ -16,7 +17,9 @@ from visit.serializers import (
     DutyResults,
     EnterDutyResultSerializer,
     VisitSerializer,
+    VisitStatusSerializer,
 )
+from visit.utils import can_transition
 
 
 class VisitViewSet(viewsets.ModelViewSet):
@@ -27,6 +30,7 @@ class VisitViewSet(viewsets.ModelViewSet):
         "partial_update": CreateUpdateVisitSerializer,
         "enter_duty_results": EnterDutyResultSerializer,
         "duty_results": DutyResults,
+        "cancel": VisitStatusSerializer,
     }
     # Access is decided by ``user.role`` only. Users with the ``admin`` role, an unknown role
     # or no authentication get no visit API access: administrators work through the Django admin.
@@ -39,6 +43,7 @@ class VisitViewSet(viewsets.ModelViewSet):
         "destroy": [IsCaregiver],
         "enter_duty_results": [IsCaregiver],
         "duty_results": [IsCaregiver | IsPatient],
+        "cancel": [IsCaregiver],
     }
     DEFAULT_PERMISSIONS = [IsCaregiver | IsPatient]
     queryset = (
@@ -116,3 +121,21 @@ class VisitViewSet(viewsets.ModelViewSet):
 
         serializer = serializer_class(visit.duty_results.all(), many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["post"], url_path="cancel", url_name="cancel")
+    @extend_schema(request=None, responses=VisitStatusSerializer)
+    def cancel(self, request, *args, **kwargs):
+        pk = self.get_object().pk
+
+        with transaction.atomic():
+            # Lock the row so the periodic missed check cannot change the status in between.
+            visit = Visit.objects.select_for_update().get(pk=pk)
+
+            if not can_transition(visit.status, VisitStatusChoices.CANCELED):
+                error = InvalidStatusTransition(visit.status, VisitStatusChoices.CANCELED)
+                return Response({"detail": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+
+            visit.status = VisitStatusChoices.CANCELED
+            visit.save(update_fields=["status", "updated_at"])
+
+        return Response(self.get_serializer_class()(visit).data, status=status.HTTP_200_OK)
