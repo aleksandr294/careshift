@@ -34,9 +34,14 @@ class CreateUpdateVisitSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        end_date_time = attrs["start_date_time"]
+        if self.instance is not None:
+            end_date_time = attrs.get("start_date_time", self.instance.start_date_time)
+            duties = attrs.get("duties", self.instance.duties.all())
+        else:
+            end_date_time = attrs["start_date_time"]
+            duties = attrs["duties"]
 
-        for duty in attrs["duties"]:
+        for duty in duties:
             end_date_time += duty.duration
 
         attrs["end_date_time"] = end_date_time
@@ -53,21 +58,15 @@ class CreateUpdateVisitSerializer(serializers.ModelSerializer):
             return instance
 
     def update(self, instance, validated_data):
-        duties = validated_data.pop("duties")
+        duties = validated_data.pop("duties", None)
 
         with transaction.atomic():
             instance = super().update(instance, validated_data)
 
-            end_date_time = instance.start_date_time
+            if duties is not None:
+                instance.duties.set(duties)
 
-            for duty in duties:
-                end_date_time += duty.duration
-
-            instance.end_date_time = end_date_time
-
-            instance.save()
-            instance.duties.all().delete()
-            instance.duties.set(duties)
+        return instance
 
 
 class VisitSerializer(serializers.ModelSerializer):

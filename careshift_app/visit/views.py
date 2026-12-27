@@ -24,6 +24,7 @@ class VisitViewSet(viewsets.ModelViewSet):
         "list": VisitSerializer,
         "create": CreateUpdateVisitSerializer,
         "update": CreateUpdateVisitSerializer,
+        "partial_update": CreateUpdateVisitSerializer,
         "enter_duty_results": EnterDutyResultSerializer,
         "duty_results": DutyResults,
     }
